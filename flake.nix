@@ -200,13 +200,13 @@
         }:
         with pkgs;
         let
-          cfg = config.programs.bliss;
+          cfg = config.services.bliss;
           toml = formats.toml { };
           profile = toml.generate "bliss.toml" cfg.settings;
           writes = cfg.settings != { };
         in
         {
-          options.programs.bliss = {
+          options.services.bliss = {
             enable = lib.mkEnableOption "bliss";
 
             package = lib.mkOption {
@@ -241,7 +241,7 @@
               {
                 home.packages = [ cfg.package ] ++ lib.optional (cfg.xray != null) cfg.xray;
 
-                programs.bliss.settings = lib.mkIf (cfg.xray != null) {
+                services.bliss.settings = lib.mkIf (cfg.xray != null) {
                   engine.xray = lib.mkDefault "${config.home.profileDirectory}/bin/xray";
                 };
               }
