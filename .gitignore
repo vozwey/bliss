@@ -1,4 +1,6 @@
 /target
+/result
+/result-*
 # Live credentials: server links, UUIDs, Reality keys. Never commit.
 *.local.toml
 bliss.local.*
