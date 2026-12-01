@@ -1,5 +1,5 @@
 {
-  description = "bliss: a proxy client driving xray-core, with NixOS and Home Manager modules";
+  description = "bliss: a proxy client driving xray-core, with a Home Manager module";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -114,7 +114,6 @@
         };
 
       blissModule =
-        flavour:
         {
           config,
           lib,
@@ -126,164 +125,61 @@
           toml = pkgs.formats.toml { };
           profile = toml.generate "bliss.toml" cfg.settings;
           writes = cfg.settings != { };
-
-          enginePath =
-            if flavour == "nixos" then
-              "/run/current-system/sw/bin/xray"
-            else
-              "${config.home.profileDirectory}/bin/xray";
-
-          seed = pkgs.writeShellScript "bliss-seed-profile" ''
-            PATH=${lib.makeBinPath [ pkgs.coreutils ]}:$PATH
-            target="''${BLISS_PROFILE:-''${XDG_CONFIG_HOME:-$HOME/.config}/bliss/bliss.toml}"
-            if [ ! -e "$target" ]; then
-              mkdir -p "$(dirname "$target")"
-              install -m600 ${profile} "$target"
-            fi
-          '';
-
-          wrapped = pkgs.symlinkJoin {
-            name = "bliss-${cfg.package.version}";
-            paths = [ cfg.package ];
-            nativeBuildInputs = [ pkgs.makeWrapper ];
-            postBuild =
-              if cfg.mutableProfile then
-                ''
-                  wrapProgram $out/bin/bliss --run "${seed} || true"
-                ''
-              else
-                ''
-                  wrapProgram $out/bin/bliss --set-default BLISS_PROFILE ${profile}
-                '';
-          };
-
-          program = if flavour == "nixos" && writes then wrapped else cfg.package;
         in
         {
-          options.programs.bliss =
-            {
-              enable = lib.mkEnableOption "bliss, a proxy client driving xray-core";
+          options.programs.bliss = {
+            enable = lib.mkEnableOption "bliss";
 
-              package = lib.mkOption {
-                type = lib.types.package;
-                default = self.packages.${pkgs.stdenv.hostPlatform.system}.bliss;
-                defaultText = lib.literalExpression "bliss.packages.\${system}.bliss";
-                description = "The bliss package to install.";
-              };
-
-              xray = lib.mkOption {
-                type = lib.types.nullOr lib.types.package;
-                default = pkgs.xray;
-                defaultText = lib.literalExpression "pkgs.xray";
-                description = ''
-                  The engine bliss drives. It is installed beside bliss and becomes the
-                  default of `settings.engine.xray`. Null leaves the engine to bliss,
-                  which downloads one into its own data directory.
-                '';
-              };
-
-              mutableProfile = lib.mkOption {
-                type = lib.types.bool;
-                default = true;
-                description = ''
-                  Write `settings` once, as a file bliss owns from then on: every change
-                  made in its window is kept, and later changes to `settings` reach only
-                  a machine whose profile is not there yet. False makes the profile a
-                  read-only store path instead, so nothing but Nix can change it —
-                  including bliss, which keeps its servers in the same file.
-                '';
-              };
-
-              settings = lib.mkOption {
-                type = toml.type;
-                default = { };
-                example = lib.literalExpression ''
-                  {
-                    inbound = {
-                      socks = 10808;
-                      http = 10809;
-                      system_proxy = "set";
-                    };
-                    tun.enabled = true;
-                    routing = {
-                      fallback = "proxy";
-                      rule = [
-                        {
-                          name = "Local network";
-                          action = "direct";
-                          ip = [ "192.168.0.0/16" ];
-                        }
-                      ];
-                    };
-                  }
-                '';
-                description = ''
-                  The profile, written to `bliss.toml` as it stands: every key is the
-                  file's own, and `bliss.example.toml` in the repository lists them with
-                  their defaults.
-                '';
-              };
-            }
-            // lib.optionalAttrs (flavour == "nixos") {
-              tun = lib.mkOption {
-                type = lib.types.bool;
-                default = cfg.settings.tun.enabled or false;
-                defaultText = lib.literalExpression "config.programs.bliss.settings.tun.enabled";
-                description = ''
-                  Give bliss `cap_net_admin` through `/run/wrappers/bin/bliss`, which TUN
-                  mode needs to create the adapter and write its routes.
-                '';
-              };
+            package = lib.mkOption {
+              type = lib.types.package;
+              default = self.packages.${pkgs.stdenv.hostPlatform.system}.bliss;
+              defaultText = lib.literalExpression "bliss.packages.\${system}.bliss";
+              description = "The bliss package to install.";
             };
+
+            xray = lib.mkOption {
+              type = lib.types.nullOr lib.types.package;
+              default = pkgs.xray;
+              defaultText = lib.literalExpression "pkgs.xray";
+              description = "The engine to install and point the profile at, or null to let bliss fetch one.";
+            };
+
+            mutableProfile = lib.mkOption {
+              type = lib.types.bool;
+              default = true;
+              description = "Write the profile once and leave it to bliss, instead of linking it read-only.";
+            };
+
+            settings = lib.mkOption {
+              type = toml.type;
+              default = { };
+              description = "The profile, written to bliss.toml with the keys of bliss.example.toml.";
+            };
+          };
 
           config = lib.mkIf cfg.enable (
             lib.mkMerge [
               {
+                home.packages = [ cfg.package ] ++ lib.optional (cfg.xray != null) cfg.xray;
+
                 programs.bliss.settings = lib.mkIf (cfg.xray != null) {
-                  engine.xray = lib.mkDefault enginePath;
+                  engine.xray = lib.mkDefault "${config.home.profileDirectory}/bin/xray";
                 };
               }
 
-              (lib.optionalAttrs (flavour == "nixos") (
-                lib.mkMerge [
-                  {
-                    environment.systemPackages = [ program ] ++ lib.optional (cfg.xray != null) cfg.xray;
-                  }
+              (lib.mkIf (writes && !cfg.mutableProfile) {
+                xdg.configFile."bliss/bliss.toml".source = profile;
+              })
 
-                  (lib.mkIf cfg.tun {
-                    boot.kernelModules = [ "tun" ];
-
-                    security.wrappers.bliss = {
-                      owner = "root";
-                      group = "root";
-                      capabilities = "cap_net_admin+ep";
-                      source = "${program}/bin/bliss";
-                    };
-                  })
-                ]
-              ))
-
-              (lib.optionalAttrs (flavour == "home") (
-                lib.mkMerge [
-                  {
-                    home.packages = [ program ] ++ lib.optional (cfg.xray != null) cfg.xray;
-                  }
-
-                  (lib.mkIf (writes && !cfg.mutableProfile) {
-                    xdg.configFile."bliss/bliss.toml".source = profile;
-                  })
-
-                  (lib.mkIf (writes && cfg.mutableProfile) {
-                    home.activation.blissProfile = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-                      target="${config.xdg.configHome}/bliss/bliss.toml"
-                      if [ ! -e "$target" ]; then
-                        run mkdir -p "$(dirname "$target")"
-                        run install -m600 ${profile} "$target"
-                      fi
-                    '';
-                  })
-                ]
-              ))
+              (lib.mkIf (writes && cfg.mutableProfile) {
+                home.activation.blissProfile = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+                  target="${config.xdg.configHome}/bliss/bliss.toml"
+                  if [ ! -e "$target" ]; then
+                    run mkdir -p "$(dirname "$target")"
+                    run install -m600 ${profile} "$target"
+                  fi
+                '';
+              })
             ]
           );
         };
@@ -328,13 +224,8 @@
         bliss = final.callPackage blissPackage { };
       };
 
-      nixosModules = rec {
-        bliss = blissModule "nixos";
-        default = bliss;
-      };
-
       homeModules = rec {
-        bliss = blissModule "home";
+        bliss = blissModule;
         default = bliss;
       };
 
