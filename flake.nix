@@ -15,61 +15,13 @@
 
       forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      blissPackage =
+      blissCommon =
         {
           lib,
-          rustPlatform,
-          pkg-config,
-          wrapGAppsHook3,
-          copyDesktopItems,
           makeDesktopItem,
-          gtk3,
-          webkitgtk_4_1,
-          libsoup_3,
-          openssl,
-          glib-networking,
-          librsvg,
-          xdotool,
           libayatana-appindicator,
         }:
-        rustPlatform.buildRustPackage {
-          pname = "bliss";
-          version = (lib.importTOML ./Cargo.toml).workspace.package.version;
-
-          src = lib.fileset.toSource {
-            root = ./.;
-            fileset = lib.fileset.unions [
-              ./Cargo.toml
-              ./Cargo.lock
-              ./crates
-            ];
-          };
-
-          cargoLock.lockFile = ./Cargo.lock;
-
-          nativeBuildInputs = [
-            pkg-config
-            wrapGAppsHook3
-            copyDesktopItems
-          ];
-
-          buildInputs = [
-            gtk3
-            webkitgtk_4_1
-            libsoup_3
-            openssl
-            glib-networking
-            librsvg
-            xdotool
-          ];
-
-          cargoBuildFlags = [
-            "--package"
-            "bliss"
-          ];
-
-          doCheck = false;
-
+        {
           desktopItems = [
             (makeDesktopItem {
               name = "bliss";
@@ -94,7 +46,7 @@
           ];
 
           postInstall = ''
-            install -Dm644 crates/app/assets/bliss-mark.png \
+            install -Dm644 ${./crates/app/assets/bliss-mark.png} \
               $out/share/icons/hicolor/96x96/apps/bliss.png
           '';
 
@@ -113,6 +65,132 @@
           };
         };
 
+      blissBin =
+        {
+          lib,
+          stdenv,
+          fetchurl,
+          autoPatchelfHook,
+          wrapGAppsHook3,
+          copyDesktopItems,
+          makeDesktopItem,
+          gtk3,
+          webkitgtk_4_1,
+          libsoup_3,
+          openssl,
+          glib-networking,
+          librsvg,
+          libayatana-appindicator,
+        }:
+        let
+          common = blissCommon { inherit lib makeDesktopItem libayatana-appindicator; };
+        in
+        stdenv.mkDerivation (
+          finalAttrs:
+          common
+          // {
+            pname = "bliss-bin";
+            version = "0.5.24";
+
+            src = fetchurl {
+              url = "https://github.com/Maestix/bliss/releases/download/v${finalAttrs.version}/bliss-v${finalAttrs.version}-linux-x86_64.tar.gz";
+              hash = "sha256-dpb11GnQanBdGSiY8oEenzafuc4W3+kHAMqYXS8IrfA=";
+            };
+
+            sourceRoot = ".";
+
+            nativeBuildInputs = [
+              autoPatchelfHook
+              wrapGAppsHook3
+              copyDesktopItems
+            ];
+
+            buildInputs = [
+              gtk3
+              webkitgtk_4_1
+              libsoup_3
+              openssl
+              glib-networking
+              librsvg
+              (lib.getLib stdenv.cc.cc)
+            ];
+
+            dontBuild = true;
+
+            installPhase = ''
+              runHook preInstall
+
+              install -Dm755 bliss $out/bin/bliss
+
+              runHook postInstall
+            '';
+
+            meta = common.meta // {
+              platforms = [ "x86_64-linux" ];
+              sourceProvenance = with lib.sourceTypes; [ binaryNativeCode ];
+            };
+          }
+        );
+
+      blissSrc =
+        {
+          lib,
+          rustPlatform,
+          pkg-config,
+          wrapGAppsHook3,
+          copyDesktopItems,
+          makeDesktopItem,
+          gtk3,
+          webkitgtk_4_1,
+          libsoup_3,
+          openssl,
+          glib-networking,
+          librsvg,
+          xdotool,
+          libayatana-appindicator,
+        }:
+        rustPlatform.buildRustPackage (
+          blissCommon { inherit lib makeDesktopItem libayatana-appindicator; }
+          // {
+            pname = "bliss-src";
+            version = (lib.importTOML ./Cargo.toml).workspace.package.version;
+
+            src = lib.fileset.toSource {
+              root = ./.;
+              fileset = lib.fileset.unions [
+                ./Cargo.toml
+                ./Cargo.lock
+                ./crates
+              ];
+            };
+
+            cargoLock.lockFile = ./Cargo.lock;
+
+            nativeBuildInputs = [
+              pkg-config
+              wrapGAppsHook3
+              copyDesktopItems
+            ];
+
+            buildInputs = [
+              gtk3
+              webkitgtk_4_1
+              libsoup_3
+              openssl
+              glib-networking
+              librsvg
+              xdotool
+            ];
+
+            cargoBuildFlags = [
+              "--package"
+              "bliss"
+            ];
+
+            doCheck = false;
+          }
+        );
+
       blissModule =
         {
           config,
@@ -120,9 +198,10 @@
           pkgs,
           ...
         }:
+        with pkgs;
         let
           cfg = config.programs.bliss;
-          toml = pkgs.formats.toml { };
+          toml = formats.toml { };
           profile = toml.generate "bliss.toml" cfg.settings;
           writes = cfg.settings != { };
         in
@@ -132,14 +211,14 @@
 
             package = lib.mkOption {
               type = lib.types.package;
-              default = self.packages.${pkgs.stdenv.hostPlatform.system}.bliss;
-              defaultText = lib.literalExpression "bliss.packages.\${system}.bliss";
+              default = self.packages.${stdenv.hostPlatform.system}.bliss-bin;
+              defaultText = lib.literalExpression "bliss.packages.\${system}.bliss-bin";
               description = "The bliss package to install.";
             };
 
             xray = lib.mkOption {
               type = lib.types.nullOr lib.types.package;
-              default = pkgs.xray;
+              default = xray;
               defaultText = lib.literalExpression "pkgs.xray";
               description = "The engine to install and point the profile at, or null to let bliss fetch one.";
             };
@@ -185,43 +264,56 @@
         };
     in
     {
-      packages = forAllSystems (pkgs: rec {
-        bliss = pkgs.callPackage blissPackage { };
-        default = bliss;
-      });
-
-      apps = forAllSystems (
+      packages = forAllSystems (
         pkgs:
-        let
-          bliss = {
-            type = "app";
-            program = lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.bliss;
-          };
-        in
-        {
-          inherit bliss;
-          default = bliss;
+        with pkgs;
+        rec {
+          bliss-bin = callPackage blissBin { };
+          bliss-src = callPackage blissSrc { };
+          default = bliss-bin;
         }
       );
 
-      devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShell {
-          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.bliss ];
-          packages = [
-            pkgs.cargo
-            pkgs.rustc
-            pkgs.clippy
-            pkgs.rustfmt
-            pkgs.rust-analyzer
-            pkgs.xray
-          ];
-        };
-      });
+      apps = forAllSystems (
+        pkgs:
+        with pkgs;
+        let
+          built = self.packages.${stdenv.hostPlatform.system};
+          app = package: {
+            type = "app";
+            program = lib.getExe package;
+          };
+        in
+        rec {
+          bliss-bin = app built.bliss-bin;
+          bliss-src = app built.bliss-src;
+          default = bliss-bin;
+        }
+      );
 
-      formatter = forAllSystems (pkgs: pkgs.nixfmt);
+      devShells = forAllSystems (
+        pkgs:
+        with pkgs;
+        {
+          default = mkShell {
+            inputsFrom = [ self.packages.${stdenv.hostPlatform.system}.bliss-src ];
+            packages = [
+              cargo
+              rustc
+              clippy
+              rustfmt
+              rust-analyzer
+              xray
+            ];
+          };
+        }
+      );
+
+      formatter = forAllSystems (pkgs: with pkgs; nixfmt);
 
       overlays.default = final: _prev: {
-        bliss = final.callPackage blissPackage { };
+        bliss-bin = final.callPackage blissBin { };
+        bliss-src = final.callPackage blissSrc { };
       };
 
       homeModules = rec {
